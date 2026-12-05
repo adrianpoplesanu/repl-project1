@@ -247,7 +247,7 @@ void Compiler::compile(Ad_AST_Node* node) {
             compile(index_expr->left);
             compile(index_expr->index);
             emit(opIndex, 0, {});
-            int one_idx = addConstant(new Ad_Integer_Object(1));
+            int one_idx = addConstant(ad_make_integer(nullptr, 1));
             emit(opConstant, 1, {one_idx});
             if (pre->_operator == "++") {
                 emit(opAdd, 0, {});
@@ -274,7 +274,7 @@ void Compiler::compile(Ad_AST_Node* node) {
         if (sym == nullptr) {
             if (symbol_table->outer != nullptr) {
                 emit_dynamic_instance_field_lookup(ident->value);
-                int one_idx = addConstant(new Ad_Integer_Object(1));
+                int one_idx = addConstant(ad_make_integer(nullptr, 1));
                 emit(opConstant, 1, {one_idx});
                 if (pre->_operator == "++") {
                     emit(opAdd, 0, {});
@@ -296,7 +296,7 @@ void Compiler::compile(Ad_AST_Node* node) {
             return;
         }
         load_symbol(*sym, ident->value);
-        int one_idx = addConstant(new Ad_Integer_Object(1));
+        int one_idx = addConstant(ad_make_integer(nullptr, 1));
         emit(opConstant, 1, {one_idx});
         if (pre->_operator == "++") {
             emit(opAdd, 0, {});
@@ -335,7 +335,7 @@ void Compiler::compile(Ad_AST_Node* node) {
             compile(index_expr->left);
             compile(index_expr->index);
             emit(opIndex, 0, {});
-            int one_idx = addConstant(new Ad_Integer_Object(1));
+            int one_idx = addConstant(ad_make_integer(nullptr, 1));
             emit(opConstant, 1, {one_idx});
             if (post->_operator == "++") {
                 emit(opAdd, 0, {});
@@ -360,7 +360,7 @@ void Compiler::compile(Ad_AST_Node* node) {
                 }
                 load_symbol(*sym, ident->value);
                 load_symbol(*sym, ident->value);
-                int one_idx = addConstant(new Ad_Integer_Object(1));
+                int one_idx = addConstant(ad_make_integer(nullptr, 1));
                 emit(opConstant, 1, {one_idx});
                 if (post->_operator == "++") {
                     emit(opAdd, 0, {});
@@ -390,13 +390,13 @@ void Compiler::compile(Ad_AST_Node* node) {
         }
     } else if (node->type == ST_INFIX_EXPRESSION) {
         Ad_AST_InfixExpression* infix_expr = (Ad_AST_InfixExpression*)node;
-        if (infix_expr->_operator == "<") {
+        if (infix_expr->op == AdInfixOp::Lt) {
             compile(infix_expr->right);
             compile(infix_expr->left);
             emit(opGreaterThan, 0, {});
             return;
         }
-        if (infix_expr->_operator == "<=") {
+        if (infix_expr->op == AdInfixOp::Lte) {
             compile(infix_expr->right);
             compile(infix_expr->left);
             emit(opGreaterThanEqual, 0, {});
@@ -405,7 +405,7 @@ void Compiler::compile(Ad_AST_Node* node) {
 
         // Short-circuit `and`/`or` so the RHS is not evaluated when the LHS
         // already decides the result (needed for `j >= 0 and key < arr[j]`).
-        if (infix_expr->_operator == "and" || infix_expr->_operator == "&&") {
+        if (infix_expr->op == AdInfixOp::And || infix_expr->op == AdInfixOp::AndAnd) {
             compile(infix_expr->left);
             int jump_false = emit(opJumpNotTruthy, 1, {9999});
             compile(infix_expr->right);
@@ -415,7 +415,7 @@ void Compiler::compile(Ad_AST_Node* node) {
             changeOperand(jump_end, code.instructions.size);
             return;
         }
-        if (infix_expr->_operator == "or" || infix_expr->_operator == "||") {
+        if (infix_expr->op == AdInfixOp::Or || infix_expr->op == AdInfixOp::OrOr) {
             compile(infix_expr->left);
             int jump_if_false = emit(opJumpNotTruthy, 1, {9999});
             emit(opTrue, 0, {});
@@ -428,28 +428,40 @@ void Compiler::compile(Ad_AST_Node* node) {
 
         compile(infix_expr->left);
         compile(infix_expr->right);
-        if (infix_expr->_operator == "+") {
-            emit(opAdd, 0, {});
-        } else if (infix_expr->_operator == "-") {
-            emit(opSub, 0, {});
-        } else if (infix_expr->_operator == "*") {
-            emit(opMultiply, 0, {});
-        } else if (infix_expr->_operator == "/") {
-            emit(opDivide, 0, {});
-        } else if (infix_expr->_operator == "%") {
-            emit(opMod, 0, {});
-        } else if (infix_expr->_operator == "==") {
-            emit(opEqual, 0, {});
-        } else if (infix_expr->_operator == "!=") {
-            emit(opNotEqual, 0, {});
-        } else if (infix_expr->_operator == ">") {
-            emit(opGreaterThan, 0, {});
-        } else if (infix_expr->_operator == ">=") {
-            emit(opGreaterThanEqual, 0, {});
+        switch (infix_expr->op) {
+            case AdInfixOp::Add:
+                emit(opAdd, 0, {});
+                break;
+            case AdInfixOp::Sub:
+                emit(opSub, 0, {});
+                break;
+            case AdInfixOp::Mul:
+                emit(opMultiply, 0, {});
+                break;
+            case AdInfixOp::Div:
+                emit(opDivide, 0, {});
+                break;
+            case AdInfixOp::Mod:
+                emit(opMod, 0, {});
+                break;
+            case AdInfixOp::Eq:
+                emit(opEqual, 0, {});
+                break;
+            case AdInfixOp::Ne:
+                emit(opNotEqual, 0, {});
+                break;
+            case AdInfixOp::Gt:
+                emit(opGreaterThan, 0, {});
+                break;
+            case AdInfixOp::Gte:
+                emit(opGreaterThanEqual, 0, {});
+                break;
+            default:
+                break;
         }
     } else if (node->type == ST_INTEGER) {
         Ad_AST_Integer* integer_node = (Ad_AST_Integer*)node;
-        Ad_Integer_Object* integer_obj = new Ad_Integer_Object(integer_node->value);
+        Ad_Integer_Object* integer_obj = ad_make_integer(nullptr, integer_node->value);
         int const_index = addConstant(integer_obj);
         emit(opConstant, 1, {const_index});
     } else if (node->type == ST_FLOAT) {
@@ -1504,7 +1516,7 @@ void Compiler::compile_postfix_field_increment(const std::string& field_name, in
         emit(opConstant, 1, {addConstant(new Ad_String_Object(field_name))});
         emit(opGetPropertySym, 1, {sym_index});
     }
-    int one_idx = addConstant(new Ad_Integer_Object(1));
+    int one_idx = addConstant(ad_make_integer(nullptr, 1));
     emit(opConstant, 1, {one_idx});
     if (op == "++") {
         emit(opAdd, 0, {});
@@ -1605,7 +1617,7 @@ void Compiler::fill_default_arg_values(AdCompiledFunction* fn, const std::vector
         if (node == nullptr) {
             value = &NULLOBJECT;
         } else if (node->type == ST_INTEGER) {
-            value = new Ad_Integer_Object(static_cast<Ad_AST_Integer*>(node)->value);
+            value = ad_make_integer(gc, static_cast<Ad_AST_Integer*>(node)->value);
         } else if (node->type == ST_FLOAT) {
             auto* float_obj = new Ad_Float_Object();
             float_obj->value = static_cast<Ad_AST_Float*>(node)->value;

@@ -84,9 +84,14 @@ public:
 	//virtual Ad_Object* copy(GarbageCollector*); // TODO: implement this
 };
 
+constexpr int kSmallIntMin = -128;
+constexpr int kSmallIntMax = 1024;
+
 class Ad_Integer_Object : public Ad_Object {
 public:
 	int value;
+	/// Shared permanent object from the small-integer cache. Never freed or mutated.
+	bool interned;
 
 	Ad_Integer_Object();
 	Ad_Integer_Object(int);
@@ -98,6 +103,9 @@ public:
 	virtual std::string Hash();
 	virtual Ad_Object* copy(GarbageCollector*);
 };
+
+/// Cached object for values in [kSmallIntMin, kSmallIntMax]; otherwise a GC-tracked heap int.
+Ad_Integer_Object* ad_make_integer(GarbageCollector* gc, int value);
 
 class Ad_Float_Object : public Ad_Object {
 public:

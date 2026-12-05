@@ -1,0 +1,8 @@
+// Recursive fib(28) == 317811. Same control flow as fib.py and fib.cpp.
+def fib(n) {
+    if (n < 2) {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+println(fib(28))

@@ -29,15 +29,15 @@ public:
 
     Environment();
     ~Environment();
-    Ad_Object* Get(std::string);
-    bool Check(std::string);
-    void Set(std::string, Ad_Object*);
-    void setLocalParam(std::string, Ad_Object*);
+    Ad_Object* Get(const std::string&);
+    bool Check(const std::string&);
+    void Set(const std::string&, Ad_Object*);
+    void setLocalParam(const std::string&, Ad_Object*);
     void addSibling(std::string, Environment*);
     Environment* getSibling(std::string);
     void SetOuterEnvironment(Environment*);
     void SetBootstrapEnvironment(Environment*);
-    Ad_Object* lookupOnlyInStore(std::string);
+    Ad_Object* lookupOnlyInStore(const std::string&);
     Ad_Object* lookupConstructor();
     void FreeObjectForKey(std::string);
     void PrintStore(int);

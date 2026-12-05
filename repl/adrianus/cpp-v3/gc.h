@@ -30,6 +30,12 @@ public:
     int maxCycleVM = 10000;
     /// When false, VM skips periodic mark/sweep (end-of-run forceFree still runs).
     bool vmMidRunCollection = true;
+    /// Objects linked since the last mark/sweep. Collection runs when this reaches collect_threshold.
+    size_t objects_since_collect = 0;
+    /// Next collection after the heap roughly doubles (floored so tiny programs still collect).
+    size_t collect_threshold = 1024;
+    /// Mark color for this collector. Per collector so a task heap sweep cannot flip the parent mid-sweep.
+    bool live_mark = true;
     //int maxCycle1 = 0;
     //int maxCycle2 = 0;
     //int maxCycle3 = 0;
@@ -57,6 +63,8 @@ public:
     void scheduleEnvironmentToDECREF(Environment*);
     void consumeScheduledDECREFEnvironments();
     int getTotalResidualGCObjects();
+    bool collectionDue() const;
+    void noteCollected();
 };
 
 #endif

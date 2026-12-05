@@ -1,0 +1,4 @@
+// Integers above the 24-bit float mantissa must stay exact.
+16777217 + 0
+16777217 + 1
+2000000000 + 1

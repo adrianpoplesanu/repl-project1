@@ -120,13 +120,52 @@ Ad_Integer_Object::Ad_Integer_Object() {
     type = OBJ_INT;
     ref_count = 0;
     marked = false;
+    interned = false;
+    value = 0;
 }
 
 Ad_Integer_Object::Ad_Integer_Object(int v) {
     type = OBJ_INT;
     ref_count = 0;
     marked = false;
+    interned = false;
     value = v;
+}
+
+namespace {
+
+struct SmallIntTable {
+    Ad_Integer_Object slots[kSmallIntMax - kSmallIntMin + 1];
+
+    SmallIntTable() {
+        for (int v = kSmallIntMin; v <= kSmallIntMax; ++v) {
+            Ad_Integer_Object& slot = slots[v - kSmallIntMin];
+            slot.type = OBJ_INT;
+            slot.value = v;
+            slot.interned = true;
+            slot.ref_count = 0;
+            slot.next = nullptr;
+            slot.prev = nullptr;
+        }
+    }
+};
+
+SmallIntTable& small_int_table() {
+    static SmallIntTable table;
+    return table;
+}
+
+} // namespace
+
+Ad_Integer_Object* ad_make_integer(GarbageCollector* gc, int value) {
+    if (value >= kSmallIntMin && value <= kSmallIntMax) {
+        return &small_int_table().slots[value - kSmallIntMin];
+    }
+    auto* obj = new Ad_Integer_Object(value);
+    if (gc != nullptr) {
+        gc->addObject(obj);
+    }
+    return obj;
 }
 
 Ad_Integer_Object::~Ad_Integer_Object() {
@@ -156,9 +195,7 @@ std::string Ad_Integer_Object::Hash() {
 }
 
 Ad_Object* Ad_Integer_Object::copy(GarbageCollector *gc) {
-    Ad_Integer_Object* new_object = new Ad_Integer_Object(value);
-    gc->addObject(new_object);
-    return new_object;
+    return ad_make_integer(gc, value);
 }
 
 Ad_Float_Object::Ad_Float_Object() {
@@ -1163,7 +1200,9 @@ void free_Ad_Object_memory(Ad_Object* obj) {
                 }
             break;
             case OBJ_INT:
-                delete ((Ad_Integer_Object*)obj);
+                if (!((Ad_Integer_Object*)obj)->interned) {
+                    delete ((Ad_Integer_Object*)obj);
+                }
             break;
             case OBJ_BOOL:
                 if (!((Ad_Boolean_Object*)obj)->permanent) {

@@ -1,0 +1,7 @@
+// Tight integer loop. Result stays in the small-integer range.
+i = 0
+s = 0
+while (i < 200000) {
+    s = s + (i % 100)
+    i = i + 1
+}

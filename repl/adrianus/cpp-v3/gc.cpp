@@ -25,7 +25,7 @@ bool looks_like_heap_object(Ad_Object* obj) {
 }
 
 bool is_known_object_type(Ad_Object_Type type) {
-    return object_type_map.find(type) != object_type_map.end();
+    return type <= OBJ_RUNTIME_BOUND_METHOD;
 }
 
 } // namespace
@@ -57,22 +57,16 @@ void GarbageCollector::sweepEnvironments() {
         return;
     }
     cycle1 = 0;
-    //std::cout << "running sweepEnvironments()\n";
-    int count = 0;
-    std::vector<Environment*> referencedEnvironments;
-    //std::cout << "trying to delete " << gc_environments.size() << " environments\n";
-    for (Environment *env : gc_environments) {
+    size_t write = 0;
+    for (size_t read = 0; read < gc_environments.size(); ++read) {
+        Environment* env = gc_environments[read];
         if (env->ref_count > 0) {
-            //...
-            referencedEnvironments.push_back(env);
+            gc_environments[write++] = env;
         } else {
-            count++;
             free_Ad_environment_memory(env);
         }
     }
-    //std::cout << "freed " << count << " environments\n";
-    //std::cout << "skipped " << referencedEnvironments.size() << " environments\n";
-    gc_environments = referencedEnvironments;
+    gc_environments.resize(write);
 }
 
 void GarbageCollector::forceFreeEnvironments() {
@@ -112,6 +106,11 @@ void GarbageCollector::consumeScheduledDECREFEnvironments() {
 
 void GarbageCollector::addObject(Ad_Object* obj) {
     if (obj == NULL) return;
+    if (obj->type == OBJ_INT && static_cast<Ad_Integer_Object*>(obj)->interned) {
+        return;
+    }
+    obj->marked = !live_mark;
+    ++objects_since_collect;
     if (head == NULL) {
         head = tail = obj;
         obj->prev = NULL;
@@ -124,14 +123,24 @@ void GarbageCollector::addObject(Ad_Object* obj) {
     }
 }
 
-void GarbageCollector::markObjects() {
-    //return;
-    Ad_Object* iter = head;
-    while (iter != NULL) {
-        iter->marked = false;
-        iter = iter->next;
-    }
+bool GarbageCollector::collectionDue() const {
+    return objects_since_collect >= collect_threshold;
+}
 
+void GarbageCollector::noteCollected() {
+    size_t live = 0;
+    for (Ad_Object* iter = head; iter != nullptr; iter = iter->next) {
+        ++live;
+    }
+    objects_since_collect = 0;
+    size_t doubled = live * 2;
+    if (doubled < 256) {
+        doubled = 256;
+    }
+    collect_threshold = doubled;
+}
+
+void GarbageCollector::markObjects() {
     if (mainEnv != NULL) {
         for (const std::pair<const std::string, Ad_Object*>& it : mainEnv->store) {
             markObject(it.second);
@@ -157,191 +166,142 @@ void GarbageCollector::markObjects() {
     }
 }
 
-void GarbageCollector::markObject(Ad_Object* obj) {
-    if (!looks_like_heap_object(obj)) {
-        return;
-    }
-    if (obj->marked) {
-        return;
-    }
-    if (!is_known_object_type(obj->type)) {
-        return;
-    }
-    switch (obj->type) {
-        case OBJ_NULL: {
-            obj->marked = true;
-            break;
+void GarbageCollector::markObject(Ad_Object* root) {
+    std::vector<Ad_Object*> work;
+    work.push_back(root);
+    while (!work.empty()) {
+        Ad_Object* obj = work.back();
+        work.pop_back();
+        if (!looks_like_heap_object(obj)) {
+            continue;
         }
-        case OBJ_INT: {
-            obj->marked = true;
-            break;
+        if (obj->marked == live_mark) {
+            continue;
         }
-        case OBJ_FLOAT: {
-            obj->marked = true;
-            break;
+        if (!is_known_object_type(obj->type)) {
+            continue;
         }
-        case OBJ_BOOL: {
-            obj->marked = true;
+        obj->marked = live_mark;
+        switch (obj->type) {
+        case OBJ_NULL:
+        case OBJ_INT:
+        case OBJ_FLOAT:
+        case OBJ_BOOL:
+        case OBJ_STRING:
+        case OBJ_FUNCTION:
+        case OBJ_ERROR:
+        case OBJ_BUILTIN:
+        case OBJ_SIGNAL:
+        case OBJ_CLASS:
+        case OBJ_FILE:
+        case OBJ_SOCKET:
+        case OBJ_BREAK:
+        case OBJ_CONTINUE:
             break;
-        }
-        case OBJ_STRING: {
-            obj->marked = true;
-            break;
-        }
         case OBJ_RETURN_VALUE: {
-            obj->marked = true;
             if (Ad_Object* value = ((Ad_ReturnValue_Object*)obj)->value) {
-                markObject(value);
+                work.push_back(value);
             }
             break;
         }
-        case OBJ_FUNCTION: {
-            obj->marked = true;
-            // TODO: need to figure out what to do with the body AST Node and params AST Nodes
-            break;
-        }
-        case OBJ_ERROR: {
-            obj->marked = true;
-            break;
-        }
-        case OBJ_BUILTIN: {
-            obj->marked = true;
-            break;
-        }
-        case OBJ_SIGNAL: {
-            obj->marked = true;
-            break;
-        }
         case OBJ_LIST: {
-            obj->marked = true;
             Ad_List_Object *listObject = (Ad_List_Object*) obj;
             for (Ad_Object* element : listObject->elements) {
-                markObject(element);
+                work.push_back(element);
             }
             break;
         }
         case OBJ_HASH: {
-            obj->marked = true;
             Ad_Hash_Object *hashObject = (Ad_Hash_Object*) obj;
             for(std::unordered_map<std::string, HashPair>::iterator it = hashObject->pairs.begin(); it != hashObject->pairs.end(); it++) {
-                markObject(it->second.GetKey());
-                markObject(it->second.GetValue());
+                work.push_back(it->second.GetKey());
+                work.push_back(it->second.GetValue());
             }
             break;
         }
-        case OBJ_CLASS: {
-            obj->marked = true;
-            // TODO: i need to determine what to do with the ASTNodes contained in class object
-            break;
-        }
         case OBJ_INSTANCE: {
-            obj->marked = true;
             Ad_Class_Instance* instanceObject = (Ad_Class_Instance*) obj;
-            markObject(instanceObject->klass_object);
+            work.push_back(instanceObject->klass_object);
             if (instanceObject->instance_environment != nullptr) {
                 for (const std::pair<const std::string, Ad_Object*>& it :
                      instanceObject->instance_environment->store) {
-                    markObject(it.second);
+                    work.push_back(it.second);
                 }
             }
             break;
         }
-        case OBJ_FILE: {
-            obj->marked = true;
-            break;
-        }
-        case OBJ_SOCKET: {
-            obj->marked = true;
-            break;
-        }
         case OBJ_THREAD: {
-            obj->marked = true;
             Ad_Thread_Object* threadObject = (Ad_Thread_Object*) obj;
-            markObject(threadObject->callback);
-            markObject(threadObject->result);
+            work.push_back(threadObject->callback);
+            work.push_back(threadObject->result);
             for (Ad_Object* param : threadObject->params) {
-                markObject(param);
+                work.push_back(param);
             }
             break;
         }
         case OBJ_TASK: {
-            obj->marked = true;
             Ad_Task_Object* task_object = (Ad_Task_Object*)obj;
             if (task_object->handle) {
                 for (Ad_Object* kept : task_object->handle->kept_alive) {
-                    markObject(kept);
+                    work.push_back(kept);
                 }
             }
             break;
         }
-        case OBJ_BREAK: {
-            obj->marked = true;
-            break;
-        }
-        case OBJ_CONTINUE: {
-            obj->marked = true;
-            break;
-        }
         case OBJ_COMPILED_FUNCTION: {
-            obj->marked = true;
             auto* fn = static_cast<AdCompiledFunction*>(obj);
             for (Ad_Object* default_value : fn->default_arg_values) {
                 if (default_value != nullptr) {
-                    markObject(default_value);
+                    work.push_back(default_value);
                 }
             }
             break;
         }
         case OBJ_CLOSURE: {
-            obj->marked = true;
             AdClosureObject* closure = static_cast<AdClosureObject*>(obj);
-            markObject(closure->fn);
+            work.push_back(closure->fn);
             for (Ad_Object* free_var : closure->free_vars) {
                 if (free_var != nullptr) {
-                    markObject(free_var);
+                    work.push_back(free_var);
                 }
             }
             if (closure->bound_owner != nullptr) {
-                markObject(closure->bound_owner);
+                work.push_back(closure->bound_owner);
             }
             break;
         }
         case OBJ_COMPILED_CLASS: {
-            obj->marked = true;
             AdCompiledClass* klass = static_cast<AdCompiledClass*>(obj);
             for (const auto& entry : klass->methods) {
-                markObject(entry.second);
+                work.push_back(entry.second);
             }
             for (AdCompiledFunction* initializer : klass->field_initializers) {
-                markObject(initializer);
+                work.push_back(initializer);
             }
             for (AdCompiledClass* super_class : klass->supers) {
-                markObject(super_class);
+                work.push_back(super_class);
             }
             break;
         }
         case OBJ_COMPILED_INSTANCE: {
-            obj->marked = true;
             AdCompiledInstance* instance = static_cast<AdCompiledInstance*>(obj);
-            markObject(instance->klass);
+            work.push_back(instance->klass);
             for (Ad_Object* field : instance->fields) {
                 if (field != nullptr) {
-                    markObject(field);
+                    work.push_back(field);
                 }
             }
             break;
         }
         case OBJ_BOUND_METHOD: {
-            obj->marked = true;
             AdBoundMethod* bound = static_cast<AdBoundMethod*>(obj);
-            markObject(bound->owner);
-            markObject(bound->bound_method);
+            work.push_back(bound->owner);
+            work.push_back(bound->bound_method);
             break;
         }
         case OBJ_RUNTIME_BOUND_METHOD: {
-            obj->marked = true;
             AdRuntimeBoundMethod* bound = static_cast<AdRuntimeBoundMethod*>(obj);
-            markObject(bound->receiver);
+            work.push_back(bound->receiver);
             break;
         }
 
@@ -349,6 +309,7 @@ void GarbageCollector::markObject(Ad_Object* obj) {
             std::cerr << "MEMORY ERROR!!! garbage collection inconsistency! type="
                       << static_cast<int>(obj->type) << "\n";
             break;
+        }
         }
     }
 }
@@ -369,7 +330,7 @@ void GarbageCollector::sweepObjects() {
     Ad_Object* iter = head;
     while(iter != NULL) {
         Ad_Object *target = NULL;
-        if (!iter->marked) {
+        if (iter->marked != live_mark) {
             if (iter == head && iter == tail) {
                 head = NULL;
                 tail = NULL;
@@ -394,6 +355,7 @@ void GarbageCollector::sweepObjects() {
             //std::cout << target->Inspect() << "\n"; // asta merge daca nu fac free inainte cu metoda veche
         }
     }
+    live_mark = !live_mark;
 }
 
 int GarbageCollector::getTotalResidualGCObjects() {
@@ -407,8 +369,18 @@ int GarbageCollector::getTotalResidualGCObjects() {
 }
 
 void GarbageCollector::forceFreeObjects() {
-    unmarkAllObjects();
-    sweepObjects();
+    // Detach first. Destroying a task drops its heap, and that collector must not
+    // change which objects this walk still has to free.
+    Ad_Object* iter = head;
+    head = nullptr;
+    tail = nullptr;
+    while (iter != nullptr) {
+        Ad_Object* next = iter->next;
+        iter->prev = nullptr;
+        iter->next = nullptr;
+        free_Ad_Object_memory(iter);
+        iter = next;
+    }
 }
 
 void GarbageCollector::markObjects(Ad_Object** stack, int sp) {
@@ -421,8 +393,6 @@ void GarbageCollector::markObjects(Ad_Object** stack, int sp) {
 }
 
 void GarbageCollector::markObjectsVM(VM* vm) {
-    unmarkAllObjects();
-
     auto mark_vm_roots = [this](VM* v) {
         if (v == nullptr) {
             return;

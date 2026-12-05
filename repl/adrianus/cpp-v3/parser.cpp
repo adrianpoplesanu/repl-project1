@@ -264,6 +264,7 @@ Ad_AST_Node* Parser::ParseInfixExpression(Ad_AST_Node* left) {
     Ad_AST_InfixExpression* expr = new Ad_AST_InfixExpression();
     expr->token = current_token;
     expr->_operator = current_token.literal;
+    expr->op = infix_op_from_literal(expr->_operator);
     expr->left = left;
     PrecedenceType preced = CurPrecedence();
     NextToken();

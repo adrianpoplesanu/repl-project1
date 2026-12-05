@@ -12,6 +12,7 @@ test_vm.dSYM/
 test_vm_m0.dSYM/
 
 bytecode-logs/
+tests/performance/lang/build/
 
 .vscode/
 .idea/

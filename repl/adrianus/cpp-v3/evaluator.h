@@ -28,14 +28,14 @@ public:
 
     Ad_Object* Eval(Ad_AST_Node*, Environment&);
     Ad_Object* EvalProgram(Ad_AST_Node*, Environment&);
-    Ad_Object* EvalInfixExpression(std::string, Ad_Object*, Ad_Object*);
-    Ad_Object* EvalIntegerInfixExpression(std::string, Ad_Object*, Ad_Object*);
-    Ad_Object* EvalBooleanInfixExpression(std::string, Ad_Object*, Ad_Object*);
-    Ad_Object* EvalStringAndIntInfixExpression(std::string, Ad_Object*, Ad_Object*);
-    Ad_Object* EvalIntAndStringInfixExpression(std::string, Ad_Object*, Ad_Object*);
-    Ad_Object* EvalFloatInfixExpression(std::string, Ad_Object*, Ad_Object*);
-    Ad_Object* EvalHashInfixExpression(const std::string&, Ad_Object*, Ad_Object*);
-    Ad_Object* EvalNullInfixExpression(std::string, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalIntegerInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalBooleanInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalStringAndIntInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalIntAndStringInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalFloatInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalHashInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalNullInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
     Ad_Object* EvalPrefixExpression(std::string, Ad_Object*);
     Ad_Object* NewError(std::string);
     Ad_Object* EvalBangOperatorExpression(Ad_Object*);
@@ -48,14 +48,14 @@ public:
     bool IsError(Ad_Object*);
     Ad_Object* NativeBoolToBooleanObject(bool);
     std::vector<Ad_Object*> EvalExpressions(std::vector<Ad_AST_Node*>, Environment&);
-    Ad_Object* ApplyFunction(Ad_Object*, std::vector<Ad_Object*>, std::unordered_map<std::string, Ad_Object*>, Environment&);
+    Ad_Object* ApplyFunction(Ad_Object*, const std::vector<Ad_Object*>&, const std::unordered_map<std::string, Ad_Object*>&, Environment&);
     Ad_Object* CallInstanceConstructor(Ad_Object*, std::vector<Ad_Object*>, std::unordered_map<std::string, Ad_Object*>, Environment&);
     Environment ExtendFunctionEnv(Ad_Object*, std::vector<Ad_Object*>);
     Environment* extendFunctionEnv(Ad_Object*, std::vector<Ad_Object*>);
     Ad_Object* UnwrapReturnValue(Ad_Object*, Environment*);
     Ad_Object* EvalWhileExpression(Ad_AST_Node*, Environment&);
     Ad_Object* EvalString(Ad_AST_Node*, Environment&);
-    Ad_Object* EvalStringInfixExpression(std::string, Ad_Object*, Ad_Object*);
+    Ad_Object* EvalStringInfixExpression(AdInfixOp, Ad_Object*, Ad_Object*);
     //Ad_Object* EvalIndexExpression(Ad_Object*, Ad_Object*);
     Ad_Object* evalCallExpression(Ad_AST_Node*, Environment*);
     Ad_Object* evalIndexExpression(Ad_AST_Node*, Environment*);
@@ -74,7 +74,7 @@ public:
     Ad_Object* EvalFileObjectMethod(Ad_AST_Node*, std::vector<Ad_AST_Node*>, Environment&);
     Ad_Object* evalSocketObjectMethod(Ad_AST_Node*, std::vector<Ad_AST_Node*>, Environment&);
     Ad_Object* evalThreadObjectMethod(Ad_AST_Node*, std::vector<Ad_AST_Node*>, Environment&);
-    Ad_Object* ApplyMethod(Ad_Object*, std::vector<Ad_Object*>, std::unordered_map<std::string, Ad_Object*>, Environment&);
+    Ad_Object* ApplyMethod(Ad_Object*, const std::vector<Ad_Object*>&, const std::unordered_map<std::string, Ad_Object*>&, Environment&);
     Ad_Object* EvalPrefixIncrement(Ad_AST_Node*, Environment&);
     Ad_Object* EvalPostfixIncrement(Ad_AST_Node*, Environment&);
     Ad_Object* EvalForExpression(Ad_AST_Node*, Environment&);

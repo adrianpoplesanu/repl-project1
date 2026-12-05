@@ -43,7 +43,6 @@ Ad_Boolean_Object TRUE(true);
 Ad_Boolean_Object FALSE(false);
 
 Ad_Object* Evaluator::Eval(Ad_AST_Node* node, Environment &env) {
-    ad_task_checkpoint();
     switch(node->type) {
         case ST_PROGRAM: {
             return EvalProgram(node, env);
@@ -101,10 +100,7 @@ Ad_Object* Evaluator::Eval(Ad_AST_Node* node, Environment &env) {
         }
         break;
         case ST_INTEGER: {
-            Ad_Integer_Object* obj = new Ad_Integer_Object();
-            garbageCollector->addObject(obj);
-            obj->value = ((Ad_AST_Integer*)node)->value;
-            return obj;
+            return ad_make_integer(garbageCollector, ((Ad_AST_Integer*)node)->value);
         }
         break;
         case ST_FLOAT: {
@@ -123,7 +119,7 @@ Ad_Object* Evaluator::Eval(Ad_AST_Node* node, Environment &env) {
             } catch (AdSuspendRequest& sr) {
                 auto prev = std::move(sr.resume_cont);
                 Ad_AST_Node* right_expr = inf->right;
-                std::string op = inf->_operator;
+                AdInfixOp op = inf->op;
                 Environment* env_c = &env;
                 sr.resume_cont = [prev = std::move(prev), right_expr, op, env_c](Ad_Object* rv) {
                     Evaluator* ev = g_tls_evaluator;
@@ -134,7 +130,7 @@ Ad_Object* Evaluator::Eval(Ad_AST_Node* node, Environment &env) {
                     } catch (AdSuspendRequest& sr2) {
                         auto prev2 = std::move(sr2.resume_cont);
                         Ad_Object* left_c = left_v;
-                        std::string op_c = op;
+                        AdInfixOp op_c = op;
                         sr2.resume_cont = [prev2 = std::move(prev2), left_c, op_c](Ad_Object* rv2) {
                             Evaluator* ev2 = g_tls_evaluator;
                             Ad_Object* right_v = prev2 ? prev2(rv2) : rv2;
@@ -151,7 +147,7 @@ Ad_Object* Evaluator::Eval(Ad_AST_Node* node, Environment &env) {
             } catch (AdSuspendRequest& sr) {
                 auto prev = std::move(sr.resume_cont);
                 Ad_Object* left_c = left;
-                std::string op = inf->_operator;
+                AdInfixOp op = inf->op;
                 sr.resume_cont = [prev = std::move(prev), left_c, op](Ad_Object* rv) {
                     Evaluator* ev = g_tls_evaluator;
                     Ad_Object* right_v = prev ? prev(rv) : rv;
@@ -159,7 +155,7 @@ Ad_Object* Evaluator::Eval(Ad_AST_Node* node, Environment &env) {
                 };
                 throw;
             }
-            return EvalInfixExpression(inf->_operator, left, right);
+            return EvalInfixExpression(inf->op, left, right);
         }
         break;
         case ST_PREFIX_EXPRESSION: {
@@ -332,29 +328,18 @@ Ad_Object* Evaluator::EvalProgram(Ad_AST_Node* node, Environment &env) {
         }
         if (result != NULL && result->Type() == OBJ_SIGNAL) return result; // exit() builtin was used in order to trigger the stopping of the process
         if (result != NULL && result->Type() == OBJ_ERROR) {
-            // TODO: mark and sweep cleanup
-            //free_Ad_Object_memory(result);
-            if (garbageCollector->cycle2 < garbageCollector->maxCycle2) {
-                garbageCollector->cycle2++;
-            } else {
-                garbageCollector->cycle2 = 0;
+            if (garbageCollector->collectionDue()) {
                 garbageCollector->markObjects();
                 garbageCollector->sweepObjects();
-                return NULL;
+                garbageCollector->noteCollected();
             }
             return NULL;
         }
-        // TODO: mark and sweep cleanup
-        //if (result != NULL && result->Type() != OBJ_BUILTIN && result->ref_count <= 0) free_Ad_Object_memory(result); // TODO: remove OBJ_BUILTIN check and use ref_count
-        // OBJ_BUILTINS get destroyed on termination by free_builtin_map
-        //std::cout << statement_type_map[obj->type] << "\n";
-        if (garbageCollector->cycle2 < garbageCollector->maxCycle2) {
-            garbageCollector->cycle2++;
-        } else {
-            garbageCollector->cycle2 = 0;
-            GarbageCollectEnvironments(); // commented this because garbage collecting after each statement might clear the environment before all the statements in the block got evaluated
+        if (garbageCollector->collectionDue()) {
+            GarbageCollectEnvironments();
             garbageCollector->markObjects();
             garbageCollector->sweepObjects();
+            garbageCollector->noteCollected();
         }
     }
     return NULL;
@@ -371,228 +356,200 @@ void Evaluator::GarbageCollectEnvironments() {
     garbageCollector->sweepEnvironments();
 }
 
-Ad_Object* Evaluator::EvalInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
     if (left == NULL || right == NULL) {
         return NULL;
     }
-    if (left->Type() == OBJ_ERROR) {
+    const Ad_Object_Type left_type = left->type;
+    const Ad_Object_Type right_type = right->type;
+    if (left_type == OBJ_ERROR) {
         Ad_Error_Object* error_obj = (Ad_Error_Object*) left;
         Ad_Error_Object *obj = new Ad_Error_Object(error_obj->message);
         garbageCollector->addObject(obj);
         return obj;
     }
-    if (right->Type() == OBJ_ERROR) {
+    if (right_type == OBJ_ERROR) {
         Ad_Error_Object* error_obj = (Ad_Error_Object*) right;
         Ad_Error_Object *obj = new Ad_Error_Object(error_obj->message);
         garbageCollector->addObject(obj);
         return obj;
     }
-    if (left->Type() == OBJ_NULL || right->Type() == OBJ_NULL) {
-        //return new Ad_Null_Object();
-        //return &NULLOBJECT;
-        return EvalNullInfixExpression(_operator, left, right);
+    if (left_type == OBJ_NULL || right_type == OBJ_NULL) {
+        return EvalNullInfixExpression(op, left, right);
     }
-    if (left->Type() == OBJ_INT && right->Type() == OBJ_INT) {
-        return EvalIntegerInfixExpression(_operator, left, right);
+    if (left_type == OBJ_INT && right_type == OBJ_INT) {
+        return EvalIntegerInfixExpression(op, left, right);
     }
-    if (left->Type() == OBJ_BOOL && right->Type() == OBJ_BOOL) {
-        return EvalBooleanInfixExpression(_operator, left, right);
+    if (left_type == OBJ_BOOL && right_type == OBJ_BOOL) {
+        return EvalBooleanInfixExpression(op, left, right);
     }
-    if (left->Type() == OBJ_STRING && right->Type() == OBJ_STRING) {
-        return EvalStringInfixExpression(_operator, left, right);
+    if (left_type == OBJ_STRING && right_type == OBJ_STRING) {
+        return EvalStringInfixExpression(op, left, right);
     }
-    if (left->Type() == OBJ_STRING && right->Type() == OBJ_INT) {
-        return EvalStringAndIntInfixExpression(_operator, left, right);
+    if (left_type == OBJ_STRING && right_type == OBJ_INT) {
+        return EvalStringAndIntInfixExpression(op, left, right);
     }
-    if (left->Type() == OBJ_INT && right->Type() == OBJ_STRING) {
-        return EvalIntAndStringInfixExpression(_operator, left, right);
+    if (left_type == OBJ_INT && right_type == OBJ_STRING) {
+        return EvalIntAndStringInfixExpression(op, left, right);
     }
-    if (left->Type() == OBJ_FLOAT && right->Type() == OBJ_FLOAT) {
-        return EvalFloatInfixExpression(_operator, left, right);
+    if (left_type == OBJ_FLOAT && right_type == OBJ_FLOAT) {
+        return EvalFloatInfixExpression(op, left, right);
     }
-    if (left->Type() == OBJ_HASH && right->Type() == OBJ_HASH) {
-        return EvalHashInfixExpression(_operator, left, right);
+    if (left_type == OBJ_HASH && right_type == OBJ_HASH) {
+        return EvalHashInfixExpression(op, left, right);
     }
-    std::cout << "[ INTERNAL] eval infix expression will return NULL: " << left->Inspect() << " " << _operator << " " << right->Inspect() << "\n";
+    std::cout << "[ INTERNAL] eval infix expression will return NULL: " << left->Inspect() << " op=" << static_cast<int>(op) << " " << right->Inspect() << "\n";
     return NULL;
 }
 
-Ad_Object* Evaluator::EvalIntegerInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalIntegerInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
     if (left == NULL || right == NULL) {
         std::cout << "nu exista in env variabilele astea\n";
-        //return &NULLOBJECT;
         return NULL;
     }
     int left_val = ((Ad_Integer_Object*)left)->value;
     int right_val = ((Ad_Integer_Object*)right)->value;
-    if (_operator == "+") {
-        Ad_Integer_Object* obj = new Ad_Integer_Object(left_val + right_val);
-        garbageCollector->addObject(obj);
-        return obj;
+    switch (op) {
+        case AdInfixOp::Add:
+            return ad_make_integer(garbageCollector, left_val + right_val);
+        case AdInfixOp::Sub:
+            return ad_make_integer(garbageCollector, left_val - right_val);
+        case AdInfixOp::Mul:
+            return ad_make_integer(garbageCollector, left_val * right_val);
+        case AdInfixOp::Div:
+            return ad_make_integer(garbageCollector, left_val / right_val);
+        case AdInfixOp::Mod:
+            return ad_make_integer(garbageCollector, left_val % right_val);
+        case AdInfixOp::Lt:
+            return NativeBoolToBooleanObject(left_val < right_val);
+        case AdInfixOp::Gt:
+            return NativeBoolToBooleanObject(left_val > right_val);
+        case AdInfixOp::Lte:
+            return NativeBoolToBooleanObject(left_val <= right_val);
+        case AdInfixOp::Gte:
+            return NativeBoolToBooleanObject(left_val >= right_val);
+        case AdInfixOp::Eq:
+            return NativeBoolToBooleanObject(left_val == right_val);
+        case AdInfixOp::Ne:
+            return NativeBoolToBooleanObject(left_val != right_val);
+        default:
+            return NULL;
     }
-    if (_operator == "-") {
-        Ad_Integer_Object* obj = new Ad_Integer_Object(left_val - right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "*") {
-        Ad_Integer_Object* obj = new Ad_Integer_Object(left_val * right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "/") {
-        Ad_Integer_Object* obj = new Ad_Integer_Object(left_val / right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "%") {
-        Ad_Integer_Object* obj = new Ad_Integer_Object(left_val % right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "<") {
-        return NativeBoolToBooleanObject(left_val < right_val);
-    }
-    if (_operator == ">") {
-        return NativeBoolToBooleanObject(left_val > right_val);
-    }
-    if (_operator == "<=") {
-        return NativeBoolToBooleanObject(left_val <= right_val);
-    }
-    if (_operator == ">=") {
-        return NativeBoolToBooleanObject(left_val >= right_val);
-    }
-    if (_operator == "==") {
-        return NativeBoolToBooleanObject(left_val == right_val);
-    }
-    if (_operator == "!=") {
-        return NativeBoolToBooleanObject(left_val != right_val);
-    }
-    //return &NULLOBJECT;
-    return NULL;
 }
 
-Ad_Object* Evaluator::EvalBooleanInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalBooleanInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
     bool left_val = ((Ad_Boolean_Object*)left)->value;
     bool right_val = ((Ad_Boolean_Object*)right)->value;
-    if (_operator == "==") {
-        return NativeBoolToBooleanObject(left_val == right_val);
+    switch (op) {
+        case AdInfixOp::Eq:
+            return NativeBoolToBooleanObject(left_val == right_val);
+        case AdInfixOp::Ne:
+            return NativeBoolToBooleanObject(left_val != right_val);
+        case AdInfixOp::And:
+        case AdInfixOp::AndAnd:
+            return NativeBoolToBooleanObject(left_val && right_val);
+        case AdInfixOp::Or:
+        case AdInfixOp::OrOr:
+            return NativeBoolToBooleanObject(left_val || right_val);
+        default:
+            return NULL;
     }
-    if (_operator == "!=") {
-        return NativeBoolToBooleanObject(left_val != right_val);
-    }
-    if (_operator == "and") {
-        return NativeBoolToBooleanObject(left_val && right_val);
-    }
-    if (_operator == "or") {
-        return NativeBoolToBooleanObject(left_val || right_val);
-    }
-    if (_operator == "&&") {
-        return NativeBoolToBooleanObject(left_val && right_val);
-    }
-    if (_operator == "||") {
-        return NativeBoolToBooleanObject(left_val || right_val);
-    }
-    return NULL;
 }
 
-Ad_Object* Evaluator::EvalStringInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalStringInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
     std::string left_val = ((Ad_String_Object*)left)->value;
     std::string right_val = ((Ad_String_Object*)right)->value;
-    if (_operator == "+") {
-        Ad_String_Object* obj = new Ad_String_Object(left_val + right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "-") {
-        size_t pos = left_val.find(right_val);
-        if (pos != std::string::npos) {
-            left_val.erase(pos, right_val.size());
+    switch (op) {
+        case AdInfixOp::Add: {
+            Ad_String_Object* obj = new Ad_String_Object(left_val + right_val);
+            garbageCollector->addObject(obj);
+            return obj;
         }
-        Ad_String_Object* obj = new Ad_String_Object(left_val);
-        garbageCollector->addObject(obj);
-        return obj;
+        case AdInfixOp::Sub: {
+            size_t pos = left_val.find(right_val);
+            if (pos != std::string::npos) {
+                left_val.erase(pos, right_val.size());
+            }
+            Ad_String_Object* obj = new Ad_String_Object(left_val);
+            garbageCollector->addObject(obj);
+            return obj;
+        }
+        case AdInfixOp::Eq:
+            return NativeBoolToBooleanObject(left_val == right_val);
+        case AdInfixOp::Ne:
+            return NativeBoolToBooleanObject(left_val != right_val);
+        default:
+            return NULL;
     }
-    if (_operator == "==") {
-        return NativeBoolToBooleanObject(left_val == right_val);
-    }
-    if (_operator == "!=") {
-        return NativeBoolToBooleanObject(left_val != right_val);
-    }
-    return NULL;
 }
 
-Ad_Object* Evaluator::EvalStringAndIntInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalStringAndIntInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
+    if (op != AdInfixOp::Add) {
+        return NULL;
+    }
     std::string left_val = ((Ad_String_Object*)left)->value;
     int right_val = ((Ad_Integer_Object*)right)->value;
-    if (_operator == "+") {
-        Ad_String_Object* obj = new Ad_String_Object(left_val +  std::to_string(right_val));
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    return NULL;
+    Ad_String_Object* obj = new Ad_String_Object(left_val + std::to_string(right_val));
+    garbageCollector->addObject(obj);
+    return obj;
 }
 
-Ad_Object* Evaluator::EvalIntAndStringInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalIntAndStringInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
+    if (op != AdInfixOp::Add) {
+        return NULL;
+    }
     int left_val = ((Ad_Integer_Object*)left)->value;
     std::string right_val = ((Ad_String_Object*)right)->value;
-    if (_operator == "+") {
-        Ad_String_Object* obj = new Ad_String_Object(std::to_string(left_val) +  right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    return NULL;
+    Ad_String_Object* obj = new Ad_String_Object(std::to_string(left_val) + right_val);
+    garbageCollector->addObject(obj);
+    return obj;
 }
 
-Ad_Object* Evaluator::EvalFloatInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalFloatInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
     float left_val = ((Ad_Float_Object*)left)->value;
     float right_val = ((Ad_Float_Object*)right)->value;
-    if (_operator == "+") {
-        Ad_Float_Object* obj = new Ad_Float_Object(left_val + right_val);
-        garbageCollector->addObject(obj);
-        return obj;
+    switch (op) {
+        case AdInfixOp::Add: {
+            Ad_Float_Object* obj = new Ad_Float_Object(left_val + right_val);
+            garbageCollector->addObject(obj);
+            return obj;
+        }
+        case AdInfixOp::Sub: {
+            Ad_Float_Object* obj = new Ad_Float_Object(left_val - right_val);
+            garbageCollector->addObject(obj);
+            return obj;
+        }
+        case AdInfixOp::Mul: {
+            Ad_Float_Object* obj = new Ad_Float_Object(left_val * right_val);
+            garbageCollector->addObject(obj);
+            return obj;
+        }
+        case AdInfixOp::Div: {
+            Ad_Float_Object* obj = new Ad_Float_Object(left_val / right_val);
+            garbageCollector->addObject(obj);
+            return obj;
+        }
+        case AdInfixOp::Lt:
+            return NativeBoolToBooleanObject(left_val < right_val);
+        case AdInfixOp::Gt:
+            return NativeBoolToBooleanObject(left_val > right_val);
+        case AdInfixOp::Lte:
+            return NativeBoolToBooleanObject(left_val <= right_val);
+        case AdInfixOp::Gte:
+            return NativeBoolToBooleanObject(left_val >= right_val);
+        case AdInfixOp::Eq:
+            return NativeBoolToBooleanObject(left_val == right_val);
+        case AdInfixOp::Ne:
+            return NativeBoolToBooleanObject(left_val != right_val);
+        default:
+            return NULL;
     }
-    if (_operator == "-") {
-        Ad_Float_Object* obj = new Ad_Float_Object(left_val - right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "*") {
-        Ad_Float_Object* obj = new Ad_Float_Object(left_val * right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "/") {
-        Ad_Float_Object* obj = new Ad_Float_Object(left_val / right_val);
-        garbageCollector->addObject(obj);
-        return obj;
-    }
-    if (_operator == "<") {
-        return NativeBoolToBooleanObject(left_val < right_val);
-    }
-    if (_operator == ">") {
-        return NativeBoolToBooleanObject(left_val > right_val);
-    }
-    if (_operator == "<=") {
-        return NativeBoolToBooleanObject(left_val <= right_val);
-    }
-    if (_operator == ">=") {
-        return NativeBoolToBooleanObject(left_val >= right_val);
-    }
-    if (_operator == "==") {
-        return NativeBoolToBooleanObject(left_val == right_val);
-    }
-    if (_operator == "!=") {
-        return NativeBoolToBooleanObject(left_val != right_val);
-    }
-    return NULL;
 }
 
-Ad_Object* Evaluator::EvalHashInfixExpression(const std::string& _operator, Ad_Object* left, Ad_Object* right) {
+Ad_Object* Evaluator::EvalHashInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
     std::unordered_map<std::string, HashPair> left_pairs = ((Ad_Hash_Object*)left)->pairs;
     std::unordered_map<std::string, HashPair> right_pairs = ((Ad_Hash_Object*)right)->pairs;
-    if (_operator == "==") {
-        // TODO: generated by cursor, it uses recursive calls to EvalInfixExpression, which is not efficient
+    if (op == AdInfixOp::Eq) {
         if (left_pairs.size() != right_pairs.size()) {
             return &FALSE;
         }
@@ -601,19 +558,19 @@ Ad_Object* Evaluator::EvalHashInfixExpression(const std::string& _operator, Ad_O
             if (right_it == right_pairs.end()) {
                 return &FALSE;
             }
-            Ad_Object* keys_equal = EvalInfixExpression("==", it->second.key, right_it->second.key);
+            Ad_Object* keys_equal = EvalInfixExpression(AdInfixOp::Eq, it->second.key, right_it->second.key);
             if (!IsTruthy(keys_equal)) {
                 return &FALSE;
             }
-            Ad_Object* values_equal = EvalInfixExpression("==", it->second.value, right_it->second.value);
+            Ad_Object* values_equal = EvalInfixExpression(AdInfixOp::Eq, it->second.value, right_it->second.value);
             if (!IsTruthy(values_equal)) {
                 return &FALSE;
             }
         }
         return &TRUE;
     }
-    if (_operator == "!=") {
-        Ad_Object* equals = EvalHashInfixExpression("==", left, right);
+    if (op == AdInfixOp::Ne) {
+        Ad_Object* equals = EvalHashInfixExpression(AdInfixOp::Eq, left, right);
         if (equals == nullptr) {
             return nullptr;
         }
@@ -622,15 +579,15 @@ Ad_Object* Evaluator::EvalHashInfixExpression(const std::string& _operator, Ad_O
     return nullptr;
 }
 
-Ad_Object* Evaluator::EvalNullInfixExpression(std::string _operator, Ad_Object* left, Ad_Object* right) {
-    if (_operator == "==") {
-        if (left->Type() == OBJ_NULL && right->Type() == OBJ_NULL) {
+Ad_Object* Evaluator::EvalNullInfixExpression(AdInfixOp op, Ad_Object* left, Ad_Object* right) {
+    if (op == AdInfixOp::Eq) {
+        if (left->type == OBJ_NULL && right->type == OBJ_NULL) {
             return &TRUE;
         }
         return &FALSE;
     }
-    if (_operator == "!=") {
-        if (left->Type() == OBJ_NULL && right->Type() == OBJ_NULL) {
+    if (op == AdInfixOp::Ne) {
+        if (left->type == OBJ_NULL && right->type == OBJ_NULL) {
             return &FALSE;
         }
         return &TRUE;
@@ -666,9 +623,7 @@ Ad_Object* Evaluator::EvalMinusPrefixOperatorExpression(Ad_Object* right) {
         return NULL;
     }
     int value = ((Ad_Integer_Object*)right)->value;
-    Ad_Integer_Object* obj = new Ad_Integer_Object(-value);
-    garbageCollector->addObject(obj);
-    return obj;
+    return ad_make_integer(garbageCollector, -value);
 }
 
 Ad_Object* Evaluator::EvalIdentifier(Ad_AST_Node* node, Environment &env) {
@@ -794,14 +749,46 @@ std::vector<Ad_Object*> Evaluator::EvalExpressions(std::vector<Ad_AST_Node*> arg
     return res;
 }
 
-Ad_Object* Evaluator::ApplyFunction(Ad_Object* func, std::vector<Ad_Object*> args, std::unordered_map<std::string, Ad_Object*> kw_args, Environment &env) {
+static bool bind_missing_defaults(Evaluator* ev, Ad_Function_Object* func_obj, std::vector<Ad_Object*>& args,
+                                   const std::unordered_map<std::string, Ad_Object*>& kw_args, Environment& env,
+                                   bool method_style, Ad_Object** error_out) {
+    int remaining_params = static_cast<int>(func_obj->params.size());
+    for (Ad_AST_Node* param : func_obj->params) {
+        if (kw_args.find(param->TokenLiteral()) != kw_args.end()) {
+            remaining_params--;
+        }
+    }
+    const int default_count = static_cast<int>(func_obj->default_params.size());
+    if (remaining_params > static_cast<int>(args.size()) + default_count) {
+        return false;
+    }
+    const int first_used = method_style
+        ? default_count - remaining_params + static_cast<int>(args.size())
+        : default_count - static_cast<int>(func_obj->params.size()) + static_cast<int>(args.size());
+    for (int i = 0; i < default_count; ++i) {
+        if (i < first_used) {
+            continue;
+        }
+        Ad_Object* evaluated = ev->Eval(func_obj->default_params[static_cast<size_t>(i)], env);
+        if (ev->IsError(evaluated)) {
+            *error_out = evaluated;
+            return true;
+        }
+        args.push_back(evaluated);
+    }
+    return true;
+}
+
+Ad_Object* Evaluator::ApplyFunction(Ad_Object* func, const std::vector<Ad_Object*>& args_in, const std::unordered_map<std::string, Ad_Object*>& kw_args, Environment &env) {
+    ad_task_checkpoint();
+    std::vector<Ad_Object*> args = args_in;
     if (func->type == OBJ_FUNCTION) {
         Ad_Function_Object* func_obj = (Ad_Function_Object*) func;
         if (func_obj->is_async && task_scheduler_ && !g_ad_apply_function_disable_async) {
             auto state = make_task_eval_state(this);
             Environment* call_env = &env;
             std::shared_ptr<AdTaskHandle> h = state->sched->submitPreemptible(
-                [state, func, args, kw_args, call_env](const std::shared_ptr<AdTaskHandle>& handle, size_t budget) {
+                [state, func, args = args_in, kw_args, call_env](const std::shared_ptr<AdTaskHandle>& handle, size_t budget) {
                     handle->frontend_kind = AdTaskFrontendKind::Eval;
                     handle->frontend_state = state;
                     AdTaskExecutionContext ctx;
@@ -822,34 +809,21 @@ Ad_Object* Evaluator::ApplyFunction(Ad_Object* func, std::vector<Ad_Object*> arg
         Ad_Task_Object* t = new Ad_Task_Object();
         t->handle = std::move(h);
         t->handle->kept_alive.push_back(func);
-        for (Ad_Object* arg : args) {
+        for (Ad_Object* arg : args_in) {
             t->handle->kept_alive.push_back(arg);
         }
         garbageCollector->addObject(t);
         return t;
         }
         g_ad_apply_function_disable_async = false;
-        std::vector<Ad_Object*> default_params = EvalExpressions(func_obj->default_params, env);
-        int remainingParams = func_obj->params.size();
-        
-        for (auto& it : func_obj->params) {
-            std::unordered_map<std::string,Ad_Object*>::const_iterator got = kw_args.find(it->TokenLiteral());
-            if (got != kw_args.end()) {
-                remainingParams--;
-            }
-        }
-        if (remainingParams > args.size() + default_params.size()) {
+        Ad_Object* default_error = nullptr;
+        if (!bind_missing_defaults(this, func_obj, args, kw_args, env, false, &default_error)) {
             Ad_Error_Object *obj = new Ad_Error_Object("some error message here");
             garbageCollector->addObject(obj);
             return obj;
         }
-
-        int counter = 0;
-        for (std::vector<Ad_Object*>::iterator it = default_params.begin() ; it != default_params.end(); ++it) {
-            if (counter >= default_params.size() - func_obj->params.size() + args.size()) {
-                args.push_back(*it);
-            }
-            counter++;
+        if (default_error != nullptr) {
+            return default_error;
         }
         Environment* extendedEnv = extendFunctionEnv(func, args);
 
@@ -966,14 +940,15 @@ Ad_Object* Evaluator::CallInstanceConstructor(Ad_Object* klass_instance, std::ve
     return NULL;
 }
 
-Ad_Object* Evaluator::ApplyMethod(Ad_Object* func, std::vector<Ad_Object*> args, std::unordered_map<std::string, Ad_Object*> kw_args, Environment &env) {
+Ad_Object* Evaluator::ApplyMethod(Ad_Object* func, const std::vector<Ad_Object*>& args_in, const std::unordered_map<std::string, Ad_Object*>& kw_args, Environment &env) {
+    ad_task_checkpoint();
     if (func->type == OBJ_FUNCTION) {
         Ad_Function_Object* func_obj = (Ad_Function_Object*) func;
         if (func_obj->is_async && task_scheduler_ && !g_ad_apply_method_disable_async) {
             auto state = make_task_eval_state(this);
             Environment* call_env = &env;
             std::shared_ptr<AdTaskHandle> h = state->sched->submitPreemptible(
-                [state, func, args, kw_args, call_env](const std::shared_ptr<AdTaskHandle>& handle, size_t budget) {
+                [state, func, args = args_in, kw_args, call_env](const std::shared_ptr<AdTaskHandle>& handle, size_t budget) {
                     handle->frontend_kind = AdTaskFrontendKind::Eval;
                     handle->frontend_state = state;
                     AdTaskExecutionContext ctx;
@@ -994,34 +969,22 @@ Ad_Object* Evaluator::ApplyMethod(Ad_Object* func, std::vector<Ad_Object*> args,
             Ad_Task_Object* t = new Ad_Task_Object();
             t->handle = std::move(h);
             t->handle->kept_alive.push_back(func);
-            for (Ad_Object* arg : args) {
+            for (Ad_Object* arg : args_in) {
                 t->handle->kept_alive.push_back(arg);
             }
             garbageCollector->addObject(t);
             return t;
         }
         g_ad_apply_method_disable_async = false;
-        std::vector<Ad_Object*> default_params = EvalExpressions(func_obj->default_params, env);
-        int remainingParams = func_obj->params.size();
-        
-        for (auto& it : func_obj->params) {
-            std::unordered_map<std::string,Ad_Object*>::const_iterator got = kw_args.find(it->TokenLiteral());
-            if (got != kw_args.end()) {
-                remainingParams--;
-            }
-        }
-        if (remainingParams > args.size() + default_params.size()) {
+        std::vector<Ad_Object*> args = args_in;
+        Ad_Object* default_error = nullptr;
+        if (!bind_missing_defaults(this, func_obj, args, kw_args, env, true, &default_error)) {
             Ad_Error_Object *obj = new Ad_Error_Object("some error message here");
             garbageCollector->addObject(obj);
             return obj;
         }
-
-        int counter = 0;
-        for (std::vector<Ad_Object*>::iterator it = default_params.begin() ; it != default_params.end(); ++it) {
-            if (counter >= default_params.size() - remainingParams + args.size()) {
-                args.push_back(*it);
-            }
-            counter++;
+        if (default_error != nullptr) {
+            return default_error;
         }
 
         // Prefer the instance environment as the enclose target. Keep instance.outer
@@ -1060,6 +1023,7 @@ Environment* Evaluator::ExtendMethodEnv(Ad_Object* func, std::vector<Ad_Object*>
         enclose = enclose->outer;
     }
     Environment* extended = newEnclosedEnvironmentUnfreeable(enclose);
+    extended->store.reserve(func_obj->params.size());
     int i = 0;
     for (std::vector<Ad_AST_Node*>::iterator it = func_obj->params.begin() ; it != func_obj->params.end(); ++it) {
         if (i >= args_objs.size()) {
@@ -1105,6 +1069,7 @@ Environment* Evaluator::extendFunctionEnv(Ad_Object* func, std::vector<Ad_Object
 	// ints are passed just the same, but all changing operation produce a new object
     Ad_Function_Object* func_obj = (Ad_Function_Object*) func;
     Environment* extended = newEnclosedEnvironment(func_obj->env);
+    extended->store.reserve(func_obj->params.size());
     Ad_INCREF(func_obj->env);
     int i = 0;
     for (std::vector<Ad_AST_Node*>::iterator it = func_obj->params.begin() ; it != func_obj->params.end(); ++it) {
@@ -1123,6 +1088,7 @@ Ad_Object* Evaluator::EvalWhileExpression(Ad_AST_Node* node, Environment &env) {
         return NULL;
     }
     while (IsTruthy(condition)) {
+        ad_task_checkpoint();
         // this needs to be handled just like EvalProgram or else i'll have a memory leak
         Ad_Object* result;
         result = Eval(((Ad_AST_WhileExpression*)node)->consequence, env);
@@ -1682,7 +1648,7 @@ Ad_Object* Evaluator::evalRecursiveMemberAccessCall(Ad_AST_Node* node, Environme
 					Ad_AST_MemberAccess* ownerMemberAccess = (Ad_AST_MemberAccess*) owner;
 					Ad_Object* obj = Eval(ownerMemberAccess->member, *currentEnvironment);
 					Ad_List_Object* listObject = (Ad_List_Object*) obj;
-					return new Ad_Integer_Object(listObject->elements.size());
+					return ad_make_integer(garbageCollector, listObject->elements.size());
 				}
 			}
 
@@ -1977,13 +1943,12 @@ Ad_Object* Evaluator::EvalPrefixIncrement(Ad_AST_Node* node, Environment& env) {
             Ad_Integer_Object *new_obj;
             int result_value;
             if ("++" == prefix_increment->_operator) {
-                new_obj = new Ad_Integer_Object(value + 1);
+                new_obj = ad_make_integer(garbageCollector, value + 1);
                 result_value = value + 1;
             } else {
-                new_obj = new Ad_Integer_Object(value - 1);
+                new_obj = ad_make_integer(garbageCollector, value - 1);
                 result_value = value - 1;
             }
-            garbageCollector->addObject(new_obj);
             Ad_AST_Node *left = indexExpression->left;
             Ad_AST_Node *index = indexExpression->index;
             Ad_Object *left_obj = Eval(left, env);
@@ -1992,8 +1957,7 @@ Ad_Object* Evaluator::EvalPrefixIncrement(Ad_AST_Node* node, Environment& env) {
                 int i = ((Ad_Integer_Object*) index_obj)->value;
                 Ad_List_Object *target = (Ad_List_Object*) left_obj;
                 target->elements[i] = new_obj;
-                Ad_Integer_Object *returned_obj = new Ad_Integer_Object(result_value);
-                garbageCollector->addObject(returned_obj);
+                Ad_Integer_Object *returned_obj = ad_make_integer(garbageCollector, result_value);
                 return returned_obj;
             }
             if (left_obj->type == OBJ_HASH) {
@@ -2012,8 +1976,7 @@ Ad_Object* Evaluator::EvalPrefixIncrement(Ad_AST_Node* node, Environment& env) {
                     it->second = hash_pair;
                 }
 
-                Ad_Integer_Object *returned_obj = new Ad_Integer_Object(result_value);
-                garbageCollector->addObject(returned_obj);
+                Ad_Integer_Object *returned_obj = ad_make_integer(garbageCollector, result_value);
                 return returned_obj;
             }
         }
@@ -2024,20 +1987,16 @@ Ad_Object* Evaluator::EvalPrefixIncrement(Ad_AST_Node* node, Environment& env) {
     if (old_obj->Type() == OBJ_INT) {
         if (prefix_increment->_operator == "++") {
             int value = ((Ad_Integer_Object *) old_obj)->value;
-            Ad_Integer_Object *new_obj = new Ad_Integer_Object(value + 1);
-            garbageCollector->addObject(new_obj);
+            Ad_Integer_Object *new_obj = ad_make_integer(garbageCollector, value + 1);
             env.Set(ident->value, new_obj);
-            Ad_Integer_Object *result = new Ad_Integer_Object(value + 1);
-            garbageCollector->addObject(result);
+            Ad_Integer_Object *result = ad_make_integer(garbageCollector, value + 1);
             return result;
         }
         if (prefix_increment->_operator == "--") {
             int value = ((Ad_Integer_Object *) old_obj)->value;
-            Ad_Integer_Object *new_obj = new Ad_Integer_Object(value - 1);
-            garbageCollector->addObject(new_obj);
+            Ad_Integer_Object *new_obj = ad_make_integer(garbageCollector, value - 1);
             env.Set(ident->value, new_obj);
-            Ad_Integer_Object *result = new Ad_Integer_Object(value - 1);
-            garbageCollector->addObject(result);
+            Ad_Integer_Object *result = ad_make_integer(garbageCollector, value - 1);
             return result;
         }
     }
@@ -2054,11 +2013,10 @@ Ad_Object* Evaluator::EvalPostfixIncrement(Ad_AST_Node* node, Environment& env) 
         if ("++" == expr->_operator  || "--" == expr->_operator) {
             Ad_Integer_Object *new_obj;
             if ("++" == expr->_operator) {
-                new_obj = new Ad_Integer_Object(value + 1);
+                new_obj = ad_make_integer(garbageCollector, value + 1);
             } else {
-                new_obj = new Ad_Integer_Object(value - 1);
+                new_obj = ad_make_integer(garbageCollector, value - 1);
             }
-            garbageCollector->addObject(new_obj);
             Ad_AST_Node *left = indexExpression->left;
             Ad_AST_Node *index = indexExpression->index;
             Ad_Object *left_obj = Eval(left, env);
@@ -2067,8 +2025,7 @@ Ad_Object* Evaluator::EvalPostfixIncrement(Ad_AST_Node* node, Environment& env) 
                 int i = ((Ad_Integer_Object*) index_obj)->value;
                 Ad_List_Object *target = (Ad_List_Object*) left_obj;
                 target->elements[i] = new_obj;
-                Ad_Integer_Object *returned_obj = new Ad_Integer_Object(value);
-                garbageCollector->addObject(returned_obj);
+                Ad_Integer_Object *returned_obj = ad_make_integer(garbageCollector, value);
                 //executionTimeProfiling.stop("EvalPostfixIncrement");
                 return returned_obj;
             }
@@ -2088,8 +2045,7 @@ Ad_Object* Evaluator::EvalPostfixIncrement(Ad_AST_Node* node, Environment& env) 
                     it->second = hash_pair;
                 }
 
-                Ad_Integer_Object *returned_obj = new Ad_Integer_Object(value);
-                garbageCollector->addObject(returned_obj);
+                Ad_Integer_Object *returned_obj = ad_make_integer(garbageCollector, value);
                 //executionTimeProfiling.stop("EvalPostfixIncrement");
                 return returned_obj;
             }
@@ -2101,24 +2057,20 @@ Ad_Object* Evaluator::EvalPostfixIncrement(Ad_AST_Node* node, Environment& env) 
         int value = ((Ad_Integer_Object*) old_obj)->value;
         if ("++" == expr->_operator) {
             //executionTimeProfiling.start("new Ad_Integer_Object");
-            Ad_Integer_Object *result = new Ad_Integer_Object(value);
+            Ad_Integer_Object *result = ad_make_integer(garbageCollector, value);
             //executionTimeProfiling.stop("new Ad_Integer_Object");
             //executionTimeProfiling.start("garbageCollector->addObject");
-            garbageCollector->addObject(result);
             //executionTimeProfiling.stop("garbageCollector->addObject");
             //((Ad_Integer_Object*) old_obj)->value++;
-            Ad_Integer_Object *new_obj = new Ad_Integer_Object(((Ad_Integer_Object*) old_obj)->value + 1);
-            garbageCollector->addObject(new_obj);
+            Ad_Integer_Object *new_obj = ad_make_integer(garbageCollector, ((Ad_Integer_Object*) old_obj)->value + 1);
             env.Set(ident->value, new_obj);
             //executionTimeProfiling.stop("EvalPostfixIncrement");
             return result;
         }
         if ("--" == expr->_operator) {
-            Ad_Integer_Object *result = new Ad_Integer_Object(value);
-            garbageCollector->addObject(result);
+            Ad_Integer_Object *result = ad_make_integer(garbageCollector, value);
             //((Ad_Integer_Object*) old_obj)->value--;
-            Ad_Integer_Object *new_obj = new Ad_Integer_Object(((Ad_Integer_Object*) old_obj)->value - 1);
-            garbageCollector->addObject(new_obj);
+            Ad_Integer_Object *new_obj = ad_make_integer(garbageCollector, ((Ad_Integer_Object*) old_obj)->value - 1);
             env.Set(ident->value, new_obj);
             //executionTimeProfiling.stop("EvalPostfixIncrement");
             return result;
@@ -2134,6 +2086,7 @@ Ad_Object* Evaluator::EvalForExpression(Ad_AST_Node* node, Environment& env) {
     Ad_Object* initialization = Eval(expr->initialization, env);
     Ad_Object* condition = Eval(expr->condition, env);
     while (IsTruthy(condition)) {
+        ad_task_checkpoint();
         Ad_Object* result = Eval(expr->body, env);
         if (result != NULL && result->Type() == OBJ_SIGNAL) return result;
         if (result != NULL && result->Type() == OBJ_RETURN_VALUE) return result;
@@ -2274,29 +2227,39 @@ Ad_Object* Evaluator::evalThisExpression(Ad_AST_Node* node, Environment *env) {
     return NULL;
 }
 
-static bool applyPlusMinusEqualsInPlace(Ad_Object* obj, Ad_Object* step_obj, const std::string& op) {
+static Ad_Object* applyPlusMinusEqualsInPlace(Ad_Object* obj, Ad_Object* step_obj, const std::string& op, GarbageCollector* gc) {
     if (obj == NULL || step_obj == NULL) {
-        return false;
+        return nullptr;
     }
     if (op == "+=") {
         if (obj->type == OBJ_INT && step_obj->type == OBJ_INT) {
-            ((Ad_Integer_Object*) obj)->value += ((Ad_Integer_Object*) step_obj)->value;
-            return true;
+            auto* integer = static_cast<Ad_Integer_Object*>(obj);
+            int updated = integer->value + static_cast<Ad_Integer_Object*>(step_obj)->value;
+            if (integer->interned) {
+                return ad_make_integer(gc, updated);
+            }
+            integer->value = updated;
+            return obj;
         }
         if (obj->type == OBJ_STRING && step_obj->type == OBJ_STRING) {
             ((Ad_String_Object*) obj)->value += ((Ad_String_Object*) step_obj)->value;
-            return true;
+            return obj;
         }
         if (obj->type == OBJ_STRING && step_obj->type == OBJ_INT) {
             ((Ad_String_Object*) obj)->value += std::to_string(((Ad_Integer_Object*) step_obj)->value);
-            return true;
+            return obj;
         }
-        return false;
+        return nullptr;
     }
     if (op == "-=") {
         if (obj->type == OBJ_INT && step_obj->type == OBJ_INT) {
-            ((Ad_Integer_Object*) obj)->value -= ((Ad_Integer_Object*) step_obj)->value;
-            return true;
+            auto* integer = static_cast<Ad_Integer_Object*>(obj);
+            int updated = integer->value - static_cast<Ad_Integer_Object*>(step_obj)->value;
+            if (integer->interned) {
+                return ad_make_integer(gc, updated);
+            }
+            integer->value = updated;
+            return obj;
         }
         if (obj->type == OBJ_STRING && step_obj->type == OBJ_STRING) {
             std::string& s = ((Ad_String_Object*) obj)->value;
@@ -2305,11 +2268,45 @@ static bool applyPlusMinusEqualsInPlace(Ad_Object* obj, Ad_Object* step_obj, con
             if (pos != std::string::npos) {
                 s.erase(pos, rem.size());
             }
-            return true;
+            return obj;
         }
-        return false;
+        return nullptr;
     }
-    return false;
+    return nullptr;
+}
+
+static void rebindPlusEqualsName(Ad_AST_Node* name, Environment* env, Ad_Object* updated) {
+    if (name == nullptr || updated == nullptr) {
+        return;
+    }
+    if (name->type == ST_IDENTIFIER) {
+        env->Set(static_cast<Ad_AST_Identifier*>(name)->value, updated);
+        return;
+    }
+    if (name->type != ST_MEMBER_ACCESS || static_cast<Ad_AST_MemberAccess*>(name)->member == nullptr) {
+        return;
+    }
+    auto* access = static_cast<Ad_AST_MemberAccess*>(name);
+    if (access->member->type != ST_IDENTIFIER) {
+        return;
+    }
+    const std::string& field = static_cast<Ad_AST_Identifier*>(access->member)->value;
+    Environment* slot_env = nullptr;
+    if (access->owner != nullptr && access->owner->type == ST_IDENTIFIER) {
+        Ad_Object* owner = env->Get(static_cast<Ad_AST_Identifier*>(access->owner)->value);
+        if (owner != nullptr && owner->type == OBJ_INSTANCE) {
+            slot_env = static_cast<Ad_Class_Instance*>(owner)->instance_environment;
+        }
+    } else if (access->owner != nullptr && access->owner->type == ST_THIS_EXPRESSION) {
+        if (env->isInstanceEnvironment) {
+            slot_env = env;
+        } else if (env->outer != nullptr && env->outer->isInstanceEnvironment) {
+            slot_env = env->outer;
+        }
+    }
+    if (slot_env != nullptr) {
+        slot_env->setLocalParam(field, updated);
+    }
 }
 
 Ad_Object* Evaluator::evalPlusEqualsStatement(Ad_AST_Node* node, Environment *env) {
@@ -2326,7 +2323,10 @@ Ad_Object* Evaluator::evalPlusEqualsStatement(Ad_AST_Node* node, Environment *en
         if (step_obj == NULL || IsError(step_obj)) {
             return step_obj;
         }
-        applyPlusMinusEqualsInPlace(obj, step_obj, op);
+        Ad_Object* updated = applyPlusMinusEqualsInPlace(obj, step_obj, op, garbageCollector);
+        if (updated != nullptr && updated != obj) {
+            rebindPlusEqualsName(stmt->name, env, updated);
+        }
     } else {
         Ad_AST_Identifier *ident = (Ad_AST_Identifier*) stmt->name;
         Ad_Object *obj = env->Get(ident->value);
@@ -2339,7 +2339,10 @@ Ad_Object* Evaluator::evalPlusEqualsStatement(Ad_AST_Node* node, Environment *en
             return step_obj;
         }
 
-        applyPlusMinusEqualsInPlace(obj, step_obj, op);
+        Ad_Object* updated = applyPlusMinusEqualsInPlace(obj, step_obj, op, garbageCollector);
+        if (updated != nullptr && updated != obj) {
+            env->Set(ident->value, updated);
+        }
     }
     return NULL;
 }
@@ -2359,14 +2362,22 @@ Ad_Object* Evaluator::evalPlusEqualsIndexExpression(Ad_AST_Node* node, Environme
         Ad_List_Object* target = (Ad_List_Object*) obj;
         Ad_Object* valObj = Eval(stmt->value, *env);
         Ad_Integer_Object* idxValue = (Ad_Integer_Object*) index;
-        applyPlusMinusEqualsInPlace(target->elements[idxValue->value], valObj, node->TokenLiteral());
+        Ad_Object* slot = target->elements[idxValue->value];
+        Ad_Object* updated = applyPlusMinusEqualsInPlace(slot, valObj, node->TokenLiteral(), garbageCollector);
+        if (updated != nullptr && updated != slot) {
+            target->elements[idxValue->value] = updated;
+        }
     }
     if (obj->type == OBJ_HASH) {
         std::hash<std::string> hash_string;
         Ad_Hash_Object* target = (Ad_Hash_Object*) obj;
         Ad_Object* valObj = Eval(stmt->value, *env);
-        Ad_Object* oldObj = target->pairs[std::to_string(hash_string(index->Hash()))].value;
-        applyPlusMinusEqualsInPlace(oldObj, valObj, node->TokenLiteral());
+        std::string hash = std::to_string(hash_string(index->Hash()));
+        Ad_Object* oldObj = target->pairs[hash].value;
+        Ad_Object* updated = applyPlusMinusEqualsInPlace(oldObj, valObj, node->TokenLiteral(), garbageCollector);
+        if (updated != nullptr && updated != oldObj) {
+            target->pairs[hash].value = updated;
+        }
     }
     return NULL;
 }

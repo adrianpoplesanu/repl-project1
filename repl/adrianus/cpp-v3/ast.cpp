@@ -322,6 +322,7 @@ Ad_AST_InfixExpression::Ad_AST_InfixExpression() {
     ref_count = 0;
     left = NULL;
     right = NULL;
+    op = AdInfixOp::Unknown;
 }
 
 Ad_AST_InfixExpression::~Ad_AST_InfixExpression() {

@@ -387,13 +387,12 @@ void VM::maybe_garbage_collect() {
     if (gc == nullptr || !gc->vmMidRunCollection) {
         return;
     }
-    gc->cycleVM++;
-    if (gc->cycleVM < gc->maxCycleVM) {
+    if (!gc->collectionDue()) {
         return;
     }
-    gc->cycleVM = 0;
     gc->markObjectsVM(this);
     gc->sweepObjectsVM();
+    gc->noteCollected();
 }
 
 bool VM::execute_instruction() {
@@ -405,8 +404,6 @@ bool VM::execute_instruction() {
         return false;
     }
 
-    maybe_garbage_collect();
-
     frame->ip += 1;
     int ip = frame->ip;
     Instructions* ins = frame->instructions();
@@ -417,18 +414,32 @@ bool VM::execute_instruction() {
 
     OpCodeType opcode = static_cast<OpCodeType>(ins->bytes[ip]);
 
-    if (opcode == OP_CONSTANT) {
+    switch (opcode) {
+    case OP_CONSTANT: {
         int const_index = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         if (const_index >= 0 && const_index < static_cast<int>(constants.size())) {
             push(constants[const_index]);
         }
-    } else if (opcode == OP_ADD || opcode == OP_SUB || opcode == OP_MULTIPLY || opcode == OP_DIVIDE || opcode == OP_MOD) {
+        break;
+    }
+    case OP_ADD:
+    case OP_SUB:
+    case OP_MULTIPLY:
+    case OP_DIVIDE:
+    case OP_MOD: {
         execute_binary_operation(opcode);
-    } else if (opcode == OP_EQUAL || opcode == OP_NOTEQUAL ||
-               opcode == OP_GREATERTHAN || opcode == OP_GREATERTHAN_EQUAL) {
+        break;
+    }
+    case OP_EQUAL:
+    case OP_NOTEQUAL:
+    case OP_GREATERTHAN:
+    case OP_GREATERTHAN_EQUAL: {
         execute_comparison(opcode);
-    } else if (opcode == OP_AND || opcode == OP_OR) {
+        break;
+    }
+    case OP_AND:
+    case OP_OR: {
         if (sp < 2) {
             std::cerr << "[ VM Error ] Not enough elements on stack for boolean op\n";
             return false;
@@ -443,13 +454,21 @@ bool VM::execute_instruction() {
             bool rv = static_cast<Ad_Boolean_Object*>(right)->value;
             push(native_bool_to_boolean_object(opcode == OP_AND ? (lv && rv) : (lv || rv)));
         }
-    } else if (opcode == OP_BANG) {
+        break;
+    }
+    case OP_BANG: {
         execute_bang_operator();
-    } else if (opcode == OP_MINUS) {
+        break;
+    }
+    case OP_MINUS: {
         execute_minus_operator();
-    } else if (opcode == OP_POP) {
+        break;
+    }
+    case OP_POP: {
         pop();
-    } else if (opcode == OP_FILE_STMT_OUTPUT) {
+        break;
+    }
+    case OP_FILE_STMT_OUTPUT: {
         if (sp <= 0) {
             std::cerr << "[ VM Error ] OP_FILE_STMT_OUTPUT: stack underflow\n";
         } else {
@@ -462,23 +481,37 @@ bool VM::execute_instruction() {
                 }
             }
         }
-    } else if (opcode == OP_TRUE) {
+        break;
+    }
+    case OP_TRUE: {
         push(native_bool_to_boolean_object(true));
-    } else if (opcode == OP_FALSE) {
+        break;
+    }
+    case OP_FALSE: {
         push(native_bool_to_boolean_object(false));
-    } else if (opcode == OP_JUMP) {
+        break;
+    }
+    case OP_JUMP: {
+        maybe_garbage_collect();
         int pos = read_uint16(*ins, ip + 1);
         frame->ip = pos - 1;
-    } else if (opcode == OP_JUMP_NOT_TRUTHY) {
+        break;
+    }
+    case OP_JUMP_NOT_TRUTHY: {
+        maybe_garbage_collect();
         int pos = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         Ad_Object* condition = pop();
         if (!is_truthy(condition)) {
             frame->ip = pos - 1;
         }
-    } else if (opcode == OP_NULL) {
+        break;
+    }
+    case OP_NULL: {
         push(&NULLOBJECT);
-    } else if (opcode == OP_SET_GLOBAL) {
+        break;
+    }
+    case OP_SET_GLOBAL: {
         int global_index = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         if (global_index >= static_cast<int>(globals.size())) {
@@ -490,7 +523,9 @@ bool VM::execute_instruction() {
             return false;
         }
         globals[global_index] = value;
-    } else if (opcode == OP_GET_GLOBAL) {
+        break;
+    }
+    case OP_GET_GLOBAL: {
         int global_index = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         Ad_Object* value = nullptr;
@@ -528,7 +563,9 @@ bool VM::execute_instruction() {
             }
             push(err);
         }
-    } else if (opcode == OP_SET_LOCAL) {
+        break;
+    }
+    case OP_SET_LOCAL: {
         int local_index = read_uint8(*ins, ip + 1);
         frame->ip += 1;
         int slot = frame->base_pointer + local_index;
@@ -537,7 +574,9 @@ bool VM::execute_instruction() {
         } else {
             stack[slot] = pop();
         }
-    } else if (opcode == OP_GET_LOCAL) {
+        break;
+    }
+    case OP_GET_LOCAL: {
         int local_index = read_uint8(*ins, ip + 1);
         frame->ip += 1;
         int slot = frame->base_pointer + local_index;
@@ -546,7 +585,9 @@ bool VM::execute_instruction() {
         } else {
             push(stack[slot]);
         }
-    } else if (opcode == OP_GET_BUILTIN) {
+        break;
+    }
+    case OP_GET_BUILTIN: {
         int builtin_index = read_uint8(*ins, ip + 1);
         frame->ip += 1;
         Ad_Object* builtin_obj = vm_get_builtin_object(builtin_index);
@@ -555,28 +596,38 @@ bool VM::execute_instruction() {
         } else {
             std::cerr << "[ VM Error ] OP_GET_BUILTIN: invalid index " << builtin_index << std::endl;
         }
-    } else if (opcode == OP_ARRAY) {
+        break;
+    }
+    case OP_ARRAY: {
         int numElements = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         Ad_Object* array_obj = build_array(sp - numElements, sp);
         sp = sp - numElements;
         push(array_obj);
-    } else if (opcode == OP_HASH) {
+        break;
+    }
+    case OP_HASH: {
         int numElements = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         Ad_Object* hash_obj = build_hash(sp - numElements, sp);
         sp = sp - numElements;
         push(hash_obj);
-    } else if (opcode == OP_INDEX) {
+        break;
+    }
+    case OP_INDEX: {
         Ad_Object* index = pop();
         Ad_Object* left = pop();
         execute_index_expression(left, index);
-    } else if (opcode == OP_SET_INDEX) {
+        break;
+    }
+    case OP_SET_INDEX: {
         Ad_Object* value = pop();
         Ad_Object* index = pop();
         Ad_Object* left = pop();
         execute_set_index_expression(left, index, value);
-    } else if (opcode == OP_POSTFIX_INDEX) {
+        break;
+    }
+    case OP_POSTFIX_INDEX: {
         if (sp < 4) {
             std::cerr << "[ VM Error ] OP_POSTFIX_INDEX: stack underflow\n";
         } else {
@@ -587,7 +638,9 @@ bool VM::execute_instruction() {
             execute_set_index_expression(left, index, new_value);
             push(old_value != nullptr ? old_value : &NULLOBJECT);
         }
-    } else if (opcode == OP_SLICE) {
+        break;
+    }
+    case OP_SLICE: {
         if (sp < 4) {
             std::cerr << "[ VM Error ] OP_SLICE: stack underflow\n";
         } else {
@@ -597,7 +650,9 @@ bool VM::execute_instruction() {
             Ad_Object* left = pop();
             execute_slice_expression(left, start, end, step);
         }
-    } else if (opcode == OP_PATCH_INDEX) {
+        break;
+    }
+    case OP_PATCH_INDEX: {
         if (sp < 3) {
             std::cerr << "[ VM Error ] OP_PATCH_INDEX: stack underflow\n";
         } else {
@@ -606,7 +661,9 @@ bool VM::execute_instruction() {
             Ad_Object* value = pop();
             execute_set_index_expression(left, index, value);
         }
-    } else if (opcode == OP_CLOSURE) {
+        break;
+    }
+    case OP_CLOSURE: {
         int const_index = read_uint16(*ins, ip + 1);
         int num_free = read_uint8(*ins, ip + 3);
         frame->ip += 3;
@@ -625,7 +682,9 @@ bool VM::execute_instruction() {
             vm_track(gc, closure);
             push(closure);
         }
-    } else if (opcode == OP_GET_FREE) {
+        break;
+    }
+    case OP_GET_FREE: {
         int free_index = read_uint8(*ins, ip + 1);
         frame->ip += 1;
         if (frame->cl == nullptr || free_index < 0 ||
@@ -635,28 +694,43 @@ bool VM::execute_instruction() {
             Ad_Object* captured = frame->cl->free_vars[static_cast<size_t>(free_index)];
             push(captured != nullptr ? captured : &NULLOBJECT);
         }
-    } else if (opcode == OP_CURRENT_CLOSURE) {
+        break;
+    }
+    case OP_CURRENT_CLOSURE: {
         if (frame->cl == nullptr) {
             std::cerr << "[ VM Error ] OP_CURRENT_CLOSURE: no active closure\n";
         } else {
             push(frame->cl);
         }
-    } else if (opcode == OP_CALL) {
+        break;
+    }
+    case OP_CALL: {
+        maybe_garbage_collect();
         int num_args = read_uint8(*ins, ip + 1);
         frame->ip += 1;
         execute_call(num_args);
-    } else if (opcode == OP_SPAWN) {
+        break;
+    }
+    case OP_SPAWN: {
+        maybe_garbage_collect();
         int num_args = read_uint8(*ins, ip + 1);
         frame->ip += 1;
         execute_spawn(num_args);
-    } else if (opcode == OP_AWAIT) {
+        break;
+    }
+    case OP_AWAIT: {
         execute_await();
-    } else if (opcode == OP_CALL_KW) {
+        break;
+    }
+    case OP_CALL_KW: {
+        maybe_garbage_collect();
         int num_pos = read_uint8(*ins, ip + 1);
         int num_kw = read_uint8(*ins, ip + 2);
         frame->ip += 2;
         execute_call_kw(num_pos, num_kw);
-    } else if (opcode == OP_RETURN_VALUE) {
+        break;
+    }
+    case OP_RETURN_VALUE: {
         Ad_Object* return_value = pop();
         const bool returning_from_main = frames_index == 1;
         Frame ret_frame = pop_frame();
@@ -671,7 +745,9 @@ bool VM::execute_instruction() {
         if (frames_index == 0) {
             return false;
         }
-    } else if (opcode == OP_RETURN) {
+        break;
+    }
+    case OP_RETURN: {
         Frame ret_frame = pop_frame();
         sp = ret_frame.base_pointer - 1;
         if (sp < 0) {
@@ -681,32 +757,54 @@ bool VM::execute_instruction() {
         if (frames_index == 0) {
             return false;
         }
-    } else if (opcode == OP_CLASS) {
+        break;
+    }
+    case OP_CLASS: {
         auto* klass = new AdCompiledClass();
         vm_track(gc, klass);
         push(klass);
-    } else if (opcode == OP_SET_METHOD) {
+        break;
+    }
+    case OP_SET_METHOD: {
         execute_set_method();
-    } else if (opcode == OP_GET_PROPERTY_SYM) {
+        break;
+    }
+    case OP_GET_PROPERTY_SYM: {
         int sym_index = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         execute_get_property_sym(sym_index);
-    } else if (opcode == OP_PATCH_PROPERTY_SYM) {
+        break;
+    }
+    case OP_PATCH_PROPERTY_SYM: {
         int sym_index = read_uint16(*ins, ip + 1);
         frame->ip += 2;
         execute_patch_property_sym(sym_index);
-    } else if (opcode == OP_GET_PROPERTY) {
+        break;
+    }
+    case OP_GET_PROPERTY: {
         execute_get_property();
-    } else if (opcode == OP_SET_PROPERTY) {
+        break;
+    }
+    case OP_SET_PROPERTY: {
         execute_set_property();
-    } else if (opcode == OP_GET_METHOD) {
+        break;
+    }
+    case OP_GET_METHOD: {
         execute_get_method();
-    } else if (opcode == OP_GET_THIS) {
+        break;
+    }
+    case OP_GET_THIS: {
         execute_get_this();
-    } else if (opcode == OP_GET_SUPER_METHOD) {
+        break;
+    }
+    case OP_GET_SUPER_METHOD: {
         execute_get_super_method();
-    } else {
+        break;
+    }
+    default: {
         std::cerr << "[ VM Error ] unknown opcode: " << static_cast<int>(opcode) << std::endl;
+        break;
+    }
     }
 
     return frames_index > 0;
@@ -1283,6 +1381,41 @@ void VM::execute_binary_operation(OpCodeType opcode) {
     bool left_is_string = left->Type() == OBJ_STRING;
     bool right_is_string = right->Type() == OBJ_STRING;
 
+    if (left_is_int && right_is_int) {
+        const int left_val = static_cast<Ad_Integer_Object*>(left)->value;
+        const int right_val = static_cast<Ad_Integer_Object*>(right)->value;
+        switch (opcode) {
+            case OP_ADD:
+                result = ad_make_integer(gc, left_val + right_val);
+                break;
+            case OP_SUB:
+                result = ad_make_integer(gc, left_val - right_val);
+                break;
+            case OP_MULTIPLY:
+                result = ad_make_integer(gc, left_val * right_val);
+                break;
+            case OP_DIVIDE:
+                if (right_val == 0) {
+                    std::cerr << "[ VM Error ] Division by zero!" << std::endl;
+                    return;
+                }
+                result = ad_make_integer(gc, left_val / right_val);
+                break;
+            case OP_MOD:
+                if (right_val == 0) {
+                    std::cerr << "[ VM Error ] Modulo by zero!" << std::endl;
+                    return;
+                }
+                result = ad_make_integer(gc, left_val % right_val);
+                break;
+            default:
+                std::cerr << "[ VM Error ] Unknown binary operation opcode: " << opcode << std::endl;
+                return;
+        }
+        push(result);
+        return;
+    }
+
     if ((left_is_int || left_is_float) && (right_is_int || right_is_float)) {
         bool use_float = left_is_float || right_is_float;
         float left_val = left_is_float ? static_cast<Ad_Float_Object*>(left)->value
@@ -1388,6 +1521,31 @@ void VM::execute_comparison(OpCodeType opcode) {
 
     bool left_is_string = left->Type() == OBJ_STRING;
     bool right_is_string = right->Type() == OBJ_STRING;
+
+    if (left_is_int && right_is_int) {
+        const int left_val = static_cast<Ad_Integer_Object*>(left)->value;
+        const int right_val = static_cast<Ad_Integer_Object*>(right)->value;
+        bool comparison_result = false;
+        switch (opcode) {
+            case OP_EQUAL:
+                comparison_result = left_val == right_val;
+                break;
+            case OP_NOTEQUAL:
+                comparison_result = left_val != right_val;
+                break;
+            case OP_GREATERTHAN:
+                comparison_result = left_val > right_val;
+                break;
+            case OP_GREATERTHAN_EQUAL:
+                comparison_result = left_val >= right_val;
+                break;
+            default:
+                std::cerr << "[ VM Error ] Unknown comparison opcode: " << opcode << std::endl;
+                return;
+        }
+        push(native_bool_to_boolean_object(comparison_result));
+        return;
+    }
 
     if ((left_is_int || left_is_float) && (right_is_int || right_is_float)) {
         float left_val = left_is_float ? static_cast<Ad_Float_Object*>(left)->value
@@ -1516,9 +1674,7 @@ void VM::execute_minus_operator() {
         return;
     }
     if (operand->Type() == OBJ_INT) {
-        auto* value = new Ad_Integer_Object(-static_cast<Ad_Integer_Object*>(operand)->value);
-        vm_track(gc, value);
-        push(value);
+        push(ad_make_integer(gc, -static_cast<Ad_Integer_Object*>(operand)->value));
         return;
     }
     if (operand->Type() == OBJ_FLOAT) {

@@ -6,6 +6,57 @@
 #include <string>
 #include <vector>
 
+enum class AdInfixOp : unsigned char {
+    Unknown = 0,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Lt,
+    Gt,
+    Lte,
+    Gte,
+    Eq,
+    Ne,
+    And,
+    Or,
+    AndAnd,
+    OrOr,
+};
+
+inline AdInfixOp infix_op_from_literal(const std::string& op) {
+    if (op.size() == 1) {
+        switch (op[0]) {
+            case '+': return AdInfixOp::Add;
+            case '-': return AdInfixOp::Sub;
+            case '*': return AdInfixOp::Mul;
+            case '/': return AdInfixOp::Div;
+            case '%': return AdInfixOp::Mod;
+            case '<': return AdInfixOp::Lt;
+            case '>': return AdInfixOp::Gt;
+            default: break;
+        }
+    } else if (op == "<=") {
+        return AdInfixOp::Lte;
+    } else if (op == ">=") {
+        return AdInfixOp::Gte;
+    } else if (op == "==") {
+        return AdInfixOp::Eq;
+    } else if (op == "!=") {
+        return AdInfixOp::Ne;
+    } else if (op == "and") {
+        return AdInfixOp::And;
+    } else if (op == "or") {
+        return AdInfixOp::Or;
+    } else if (op == "&&") {
+        return AdInfixOp::AndAnd;
+    } else if (op == "||") {
+        return AdInfixOp::OrOr;
+    }
+    return AdInfixOp::Unknown;
+}
+
 enum StatementType {
     ST_PROGRAM,
     ST_LET_STATEMENT,
@@ -168,6 +219,7 @@ public:
     Token token;
     Ad_AST_Node *left;
     std::string _operator;
+    AdInfixOp op;
     Ad_AST_Node *right;
 
     Ad_AST_InfixExpression();

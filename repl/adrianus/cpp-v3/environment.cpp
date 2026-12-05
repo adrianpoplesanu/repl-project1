@@ -35,48 +35,65 @@ Environment::~Environment() {
     siblings.clear();
 }
 
-bool Environment::Check(std::string key) {
-    std::lock_guard<std::recursive_mutex> lk(mu);
-    if (store.find(key) == store.end()) {
-        if (outer && outer->Check(key)) return true;
-        if (bootstrap && bootstrap->Check(key)) return true;
-        return false;
+namespace {
+
+struct EnvLookup {
+    bool present;
+    Ad_Object* value;
+};
+
+EnvLookup lookup_environment(Environment* env, const std::string& key) {
+    if (env == nullptr) {
+        return {false, nullptr};
     }
-    return true;
+    std::lock_guard<std::recursive_mutex> lk(env->mu);
+    auto it = env->store.find(key);
+    if (it != env->store.end()) {
+        return {true, it->second};
+    }
+    if (env->outer != nullptr) {
+        EnvLookup outer_hit = lookup_environment(env->outer, key);
+        if (outer_hit.present) {
+            return outer_hit;
+        }
+    }
+    if (env->bootstrap != nullptr) {
+        EnvLookup bootstrap_hit = lookup_environment(env->bootstrap, key);
+        if (bootstrap_hit.present) {
+            return bootstrap_hit;
+        }
+    }
+    return {false, nullptr};
 }
 
-Ad_Object* Environment::Get(std::string key) {
-    std::lock_guard<std::recursive_mutex> lk(mu);
-    if (store.find(key) == store.end() ) {
-        if (outer && outer->Check(key)) {
-            return outer->Get(key);
-        }
-        if (bootstrap && bootstrap->Check(key)) {
-            return bootstrap->Get(key);
-        }
-        return NULL;
-    } else {
-        return store[key];
-    }
+} // namespace
+
+bool Environment::Check(const std::string& key) {
+    return lookup_environment(this, key).present;
 }
 
-Ad_Object* Environment::lookupOnlyInStore(std::string key) {
+Ad_Object* Environment::Get(const std::string& key) {
+    return lookup_environment(this, key).value;
+}
+
+Ad_Object* Environment::lookupOnlyInStore(const std::string& key) {
     std::lock_guard<std::recursive_mutex> lk(mu);
-    if (store.find(key) == store.end()) {
-        return NULL;
-    } else {
-        return store[key];
+    auto it = store.find(key);
+    if (it == store.end()) {
+        return nullptr;
     }
+    return it->second;
 }
 
 Ad_Object* Environment::lookupConstructor() {
     return lookupOnlyInStore("constructor");
 }
 
-void Environment::Set(std::string key, Ad_Object* obj) {
+void Environment::Set(const std::string& key, Ad_Object* obj) {
     std::lock_guard<std::recursive_mutex> lk(mu);
-    if (store.find(key) != store.end()) {
-        store[key] = obj;
+    auto it = store.find(key);
+    if (it != store.end()) {
+        it->second = obj;
         return;
     }
     // Method call frames enclose an instance env. Update instance fields in place,
@@ -97,7 +114,7 @@ void Environment::Set(std::string key, Ad_Object* obj) {
     store[key] = obj;
 }
 
-void Environment::setLocalParam(std::string key, Ad_Object* obj) {
+void Environment::setLocalParam(const std::string& key, Ad_Object* obj) {
     std::lock_guard<std::recursive_mutex> lk(mu);
     store[key] = obj;
 }
